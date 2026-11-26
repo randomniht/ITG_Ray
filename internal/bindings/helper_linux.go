@@ -10,6 +10,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/itg-team/itg-ray/internal/helper/svcmgr"
@@ -133,16 +135,51 @@ func resolveBundledHelperAndCores() (helper string, cores []string, err error) {
 // in the error so a polkit denial or install failure is actionable in the
 // GUI's inline error block.
 func runElevated(name string, args []string) error {
-	cmd := exec.Command(name, args...) //nolint:gosec // fixed argv (pkexec + staged helper)
+	cmdName, cmdArgs, err := elevationCommand(name, args)
+	if err != nil {
+		return err
+	}
+	cmd := exec.Command(cmdName, cmdArgs...) //nolint:gosec // fixed argv (pkexec/sudo + staged helper)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		trimmed := string(out)
 		if len(trimmed) > 500 {
 			trimmed = trimmed[:500]
 		}
+		if cmdName != name {
+			return fmt.Errorf(
+				"%s is not installed and passwordless sudo is unavailable; run `sudo %s` in a terminal: %w (output: %s)",
+				name, quoteArgs(args), err, trimmed,
+			)
+		}
 		return fmt.Errorf("%s %v: %w (output: %s)", name, args, err, trimmed)
 	}
 	return nil
+}
+
+// elevationCommand falls back to non-interactive sudo on hosts without
+// pkexec (notably WSL). sudo -n never blocks waiting for a password: when
+// elevation needs one, runElevated reports the exact terminal command.
+func elevationCommand(name string, args []string) (string, []string, error) {
+	if name != "pkexec" {
+		return name, args, nil
+	}
+	if _, err := exec.LookPath("pkexec"); err == nil {
+		return name, args, nil
+	}
+	sudo, err := exec.LookPath("sudo")
+	if err != nil {
+		return "", nil, errors.New("elevation unavailable: neither pkexec nor sudo found in PATH")
+	}
+	return sudo, append([]string{"-n"}, args...), nil
+}
+
+func quoteArgs(args []string) string {
+	quoted := make([]string, len(args))
+	for i, arg := range args {
+		quoted[i] = strconv.Quote(arg)
+	}
+	return strings.Join(quoted, " ")
 }
 
 func fileExists(path string) bool {

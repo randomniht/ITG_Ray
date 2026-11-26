@@ -87,6 +87,40 @@ bash scripts/build-linux.sh     # AppImage + бинарники в dist/
 bash scripts/build-windows.sh   # NSIS-установщик (кросс-сборка с Linux)
 ```
 
+### Только UI в браузере
+
+Electron, bridge и привилегированный helper не нужны, если нужно посмотреть
+интерфейс: браузерный режим подменяет `window.itg` демо-данными и слушает все
+сетевые интерфейсы.
+
+```bash
+cd cmd/itgray-electron
+npm run dev:browser
+```
+
+Откройте `http://localhost:34115` (или `http://<IP-машины>:34115` с другого
+устройства). Действия вроде подключения сервера работают как демонстрация —
+реальный туннель создаётся только bridge/helper.
+
+### Electron в WSL
+
+WSLg уже предоставляет X-сервер (`DISPLAY=:0`), отдельный Xvfb не нужен.
+Системные библиотеки Electron распакованы локально (без root) в
+`$ITGRAY_LIBS_BASE`, по умолчанию `/tmp/opencode/electron-libs`. Запуск:
+
+```bash
+cd cmd/itgray-electron
+npm run dev:wsl
+```
+
+Скрипт сам соберёт main/preload/bridge, поднимет Vite на `34115` и откроет
+настоящее Electron-окно с живым bridge. Для TUN-режима дополнительно нужен
+привилегированный `itgray-helper` (systemd-сервис или ручной запуск от root).
+Если в WSL нет `pkexec`, кнопка установки helper'а покажет точную команду для
+терминала; повторно нажимать её не нужно, если сервис уже активен. Скрипт также
+отключает GPU-процесс Electron (`--disable-gpu`), потому что WSLg/DirectX иногда
+роняет его и всё приложение.
+
 ## 🏗️ Архитектура
 
 ```

@@ -87,6 +87,40 @@ bash scripts/build-linux.sh     # AppImage + binaries in dist/
 bash scripts/build-windows.sh   # NSIS installer (cross-compiled from Linux)
 ```
 
+### Browser-only UI
+
+Electron, the bridge and the privileged helper are not needed to preview the
+interface: browser mode stubs `window.itg` with demo data and listens on all
+interfaces.
+
+```bash
+cd cmd/itgray-electron
+npm run dev:browser
+```
+
+Open `http://localhost:34115` (or `http://<host-ip>:34115` from another device).
+Actions such as connecting a server are simulated — a real tunnel still
+requires the bridge and helper.
+
+### Electron on WSL
+
+WSLg already provides an X server (`DISPLAY=:0`), so a separate Xvfb is not
+needed. Electron's system libraries are unpacked locally (no root required)
+into `$ITGRAY_LIBS_BASE`, defaulting to `/tmp/opencode/electron-libs`.
+
+```bash
+cd cmd/itgray-electron
+npm run dev:wsl
+```
+
+The script builds main/preload/bridge if needed, starts Vite on `34115` and
+opens a real Electron window backed by the live bridge. TUN mode additionally
+needs the privileged `itgray-helper` service. If `pkexec` is missing in WSL,
+the helper install button shows the exact terminal command instead; no need to
+press it again when the service is already active. The script also disables
+Electron's GPU process (`--disable-gpu`), since WSLg/DirectX can crash it and
+take down the whole app.
+
 ## 🏗️ Architecture
 
 ```

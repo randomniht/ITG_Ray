@@ -82,6 +82,7 @@ const baseDash = {
 };
 
 beforeEach(() => {
+  localStorage.clear();
   useServersMock.mockReset();
   useServersMock.mockReturnValue({
     servers: [],
@@ -131,6 +132,81 @@ describe("Servers page", () => {
     expect(screen.getByText("Manual")).toBeInTheDocument();
     expect(screen.getByText("Main provider")).toBeInTheDocument();
     expect(screen.getByText(/12 ms/)).toBeInTheDocument();
+  });
+
+  it("sorts servers by latency in both directions", async () => {
+    const user = userEvent.setup();
+    useDashMock.mockReturnValue({
+      ...baseDash,
+      allServers: [
+        makeServer({ id: "slow", name: "Slow", latencyMs: 150 }),
+        makeServer({ id: "fast", name: "Fast", latencyMs: 12 }),
+        makeServer({ id: "unknown", name: "Unknown", latencyMs: 0 }),
+      ],
+    });
+    const { container } = render(<Servers />);
+    const latencies = () =>
+      Array.from(container.querySelectorAll('[data-testid="server-row"]'))
+        .map((row) => row.getAttribute("data-latency"));
+
+    await user.click(
+      screen.getByRole("button", { name: /Highest latency first/i }),
+    );
+    expect(latencies()).toEqual(["150", "12", "0"]);
+
+    await user.click(
+      screen.getByRole("button", { name: /Lowest latency first/i }),
+    );
+    expect(latencies()).toEqual(["12", "150", "0"]);
+  });
+
+  it("clears servers below the minimum ping, including failed ones", async () => {
+    const user = userEvent.setup();
+    useDashMock.mockReturnValue({
+      ...baseDash,
+      allServers: [
+        makeServer({ id: "fast", name: "Fast 30", latencyMs: 30 }),
+        makeServer({ id: "slow", name: "Slow 400", latencyMs: 400 }),
+        makeServer({ id: "failed", name: "Failed", latencyMs: 0 }),
+        makeServer({
+          id: "sub-fast",
+          name: "Sub fast 20",
+          latencyMs: 20,
+          origin: "Provider",
+        }),
+        makeServer({
+          id: "sub-slow",
+          name: "Sub slow 500",
+          latencyMs: 500,
+          origin: "Provider",
+        }),
+      ],
+      probeState: new Map([
+        ["fast", "ok"],
+        ["slow", "ok"],
+        ["failed", "error"],
+        ["sub-fast", "ok"],
+        ["sub-slow", "ok"],
+      ]) as Map<string, "probing" | "ok" | "error">,
+    });
+    const { container } = render(<Servers />);
+    const rows = () => container.querySelectorAll('[data-testid="server-row"]');
+    expect(rows()).toHaveLength(5);
+
+    // Default threshold is 50 ms: 30 ms and 20 ms go, 400/500 ms stay.
+    await user.click(screen.getByRole("button", { name: /^Clear$/i }));
+
+    await waitFor(() => {
+      expect(serverRemoveMock).toHaveBeenCalledWith("fast");
+      expect(serverRemoveMock).toHaveBeenCalledWith("failed");
+    });
+    expect(serverRemoveMock).not.toHaveBeenCalledWith("slow");
+    expect(serverRemoveMock).not.toHaveBeenCalledWith("sub-fast");
+    expect(serverRemoveMock).not.toHaveBeenCalledWith("sub-slow");
+    await waitFor(() => expect(rows()).toHaveLength(2));
+    expect(screen.getByText("Slow 400")).toBeInTheDocument();
+    expect(screen.getByText("Sub slow 500")).toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveTextContent("Cleared 3 servers");
   });
 
   it("shows lastError as a dismissible banner", async () => {

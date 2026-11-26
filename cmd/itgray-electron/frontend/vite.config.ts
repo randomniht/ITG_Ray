@@ -13,11 +13,10 @@ export default defineConfig({
       "@": path.resolve(__dirname, "./src"),
     },
   },
-  // Bind IPv4 loopback explicitly: on hosts where `localhost` resolves to
-  // ::1 first, Vite would otherwise listen only on IPv6, and Electron's
-  // loadURL("http://localhost") / the dev:electron wait-on step both hit
-  // 127.0.0.1 → ECONNREFUSED → white-screen renderer + hung startup.
-  server: { host: "127.0.0.1", port: 34115, strictPort: true },
+  // Listen on every interface so the UI can be opened directly from a
+  // browser (including from the Windows host when running under WSL).
+  // 127.0.0.1 is included, so Electron's dev URL and wait-on still work.
+  server: { host: "0.0.0.0", port: 34115, strictPort: true, allowedHosts: true },
   build: {
     outDir: "../dist-frontend",
     emptyOutDir: true,

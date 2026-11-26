@@ -3,6 +3,8 @@ import { useTranslation } from "react-i18next";
 import { AnimatePresence, motion, type Variants } from "framer-motion";
 import {
   AlertTriangle,
+  ArrowDown,
+  ArrowUp,
   Copy,
   Eye,
   Globe,
@@ -40,11 +42,27 @@ import { ToggleFavorite } from "@/lib/itg/ServersService";
 import type { hub } from "@/lib/itg/models";
 
 type Sort = "latency" | "name";
+type SortDir = "asc" | "desc";
 
 type Server = hub.ServerView;
 
 const MANUAL_ORIGIN = "manual";
 const MANUAL_GROUP_ID = "__manual__";
+const HIDDEN_SERVERS_KEY = "itgray.hiddenServers";
+
+function loadHiddenServers(): Set<string> {
+  try {
+    const raw = localStorage.getItem(HIDDEN_SERVERS_KEY);
+    const parsed: unknown = raw ? JSON.parse(raw) : [];
+    return new Set(
+      Array.isArray(parsed)
+        ? parsed.filter((id): id is string => typeof id === "string")
+        : [],
+    );
+  } catch {
+    return new Set();
+  }
+}
 
 const SNAP_EASE: [number, number, number, number] = [0.16, 1, 0.3, 1];
 
@@ -78,24 +96,33 @@ export function Servers() {
 
   const [search, setSearch] = useState("");
   const [sort, setSort] = useState<Sort>("name");
+  const [sortDir, setSortDir] = useState<SortDir>("asc");
   const [favoritesFirst, setFavoritesFirst] = useState(true);
+  const [minPing, setMinPing] = useState("50");
+  const [hiddenIds, setHiddenIds] = useState<Set<string>>(loadHiddenServers);
+  const [clearMessage, setClearMessage] = useState<string | null>(null);
   const [modal, setModal] = useState<ModalState>({ kind: "closed" });
   const [submitError, setSubmitError] = useState<string | null>(null);
+
+  useEffect(() => {
+    localStorage.setItem(HIDDEN_SERVERS_KEY, JSON.stringify([...hiddenIds]));
+  }, [hiddenIds]);
 
   const servers = dash.allServers;
   const activeServerId = dash.currentServer?.id ?? null;
   const desiredServerId = useDesiredServer();
 
   const filtered = useMemo(() => {
+    const visible = servers.filter((s) => !hiddenIds.has(s.id));
     const q = search.trim().toLowerCase();
-    if (!q) return servers;
-    return servers.filter(
+    if (!q) return visible;
+    return visible.filter(
       (s) =>
         s.name.toLowerCase().includes(q) ||
         s.country.toLowerCase().includes(q) ||
         s.address.toLowerCase().includes(q),
     );
-  }, [servers, search]);
+  }, [servers, search, hiddenIds]);
 
   const grouped = useMemo(() => {
     const out: Array<{
@@ -112,10 +139,15 @@ export function Servers() {
           return a.favorite ? -1 : 1;
         }
         if (sort === "latency") {
-          // 0 = unprobed → sort to bottom
-          const al = a.latencyMs > 0 ? a.latencyMs : Number.MAX_SAFE_INTEGER;
-          const bl = b.latencyMs > 0 ? b.latencyMs : Number.MAX_SAFE_INTEGER;
-          if (al !== bl) return al - bl;
+          // 0 = unprobed → always at the bottom, in either direction.
+          const al = a.latencyMs > 0 ? a.latencyMs : null;
+          const bl = b.latencyMs > 0 ? b.latencyMs : null;
+          if (al === null || bl === null) {
+            if (al === bl) return a.name.localeCompare(b.name);
+            return al === null ? 1 : -1;
+          }
+          const diff = al - bl;
+          if (diff !== 0) return sortDir === "asc" ? diff : -diff;
           // Stable secondary sort by name when latencies tie (e.g. unprobed
           // batch). Without this, the visible order falls back to insertion
           // order from disk and looks like "by name".
@@ -151,7 +183,7 @@ export function Servers() {
       });
     }
     return out;
-  }, [filtered, sort, favoritesFirst, t]);
+  }, [filtered, sort, sortDir, favoritesFirst, t]);
 
   async function toggleFavorite(id: string) {
     try {
@@ -206,6 +238,46 @@ export function Servers() {
     }
   }
 
+  async function handleClearInvalid() {
+    const min = Number(minPing);
+    if (!Number.isFinite(min) || min <= 0) {
+      setSubmitError(t("servers.clearInvalidBadThreshold"));
+      return;
+    }
+    const targets = servers.filter((s) => {
+      if (hiddenIds.has(s.id) || s.id === activeServerId) return false;
+      // 0 = failed/unprobed ping: always below a positive threshold.
+      return dash.probeState.get(s.id) === "error" || s.latencyMs < min;
+    });
+    if (targets.length === 0) {
+      setClearMessage(t("servers.clearInvalidNothing"));
+      return;
+    }
+
+    // Manual servers can be deleted for good. Subscription rows are managed
+    // by sync, so hide them locally instead — the next sync won't resurrect
+    // them in the visible list.
+    const failed: string[] = [];
+    for (const s of targets.filter((s) => s.origin === MANUAL_ORIGIN)) {
+      try {
+        await serverRemove(s.id);
+      } catch {
+        failed.push(s.id);
+      }
+    }
+    const nextHidden = new Set(hiddenIds);
+    for (const s of targets) {
+      if (!failed.includes(s.id)) nextHidden.add(s.id);
+    }
+    setHiddenIds(nextHidden);
+    setClearMessage(
+      t("servers.clearInvalidRemoved", { count: targets.length - failed.length }),
+    );
+    if (failed.length > 0) {
+      setSubmitError(t("servers.clearInvalidPartial", { count: failed.length }));
+    }
+  }
+
   function dismissLastError() {
     clearLastError();
     setSubmitError(null);
@@ -236,10 +308,43 @@ export function Servers() {
           <div className="flex items-center gap-2">
             <SearchInput value={search} onChange={setSearch} />
             <SortToggle value={sort} onChange={setSort} />
+            <SortDirection
+              value={sortDir}
+              active={sort === "latency"}
+              onChange={(dir) => {
+                setSort("latency");
+                setSortDir(dir);
+              }}
+            />
             <FavoritesToggle
               value={favoritesFirst}
               onChange={setFavoritesFirst}
             />
+            <div className="glass-regular flex items-center gap-1.5 rounded-lg px-2 py-1">
+              <label
+                htmlFor="servers-min-ping"
+                className="text-[10px] uppercase tracking-[0.12em] text-white/45"
+              >
+                {t("servers.minPing")}
+              </label>
+              <input
+                id="servers-min-ping"
+                type="number"
+                min="1"
+                value={minPing}
+                onChange={(e) => setMinPing(e.target.value)}
+                aria-label={t("servers.minPing")}
+                className="w-[52px] bg-transparent text-right font-mono text-[11px] tabular-nums text-white focus:outline-none"
+              />
+              <button
+                type="button"
+                onClick={() => void handleClearInvalid()}
+                title={t("servers.clearInvalidHint")}
+                className="rounded-md border border-white/[0.10] px-2 py-0.5 text-[10px] font-medium uppercase tracking-[0.10em] text-white/70 transition-colors hover:bg-white/[0.08] hover:text-white"
+              >
+                {t("servers.clearInvalid")}
+              </button>
+            </div>
             <AddServerButton onClick={() => setModal({ kind: "add" })} />
             <ProbeAllButton onClick={() => void dashProbeAll()} />
           </div>
@@ -250,6 +355,15 @@ export function Servers() {
             message={errorMessage}
             onDismiss={dismissLastError}
           />
+        )}
+
+        {clearMessage && (
+          <div
+            role="status"
+            className="rounded-lg border border-success/25 bg-success/[0.06] px-3 py-2 text-[12px] text-success"
+          >
+            {clearMessage}
+          </div>
         )}
 
         {!dash.bootstrapped ? null : grouped.length === 0 ? (
@@ -458,6 +572,44 @@ function SortToggle({
   );
 }
 
+function SortDirection({
+  value,
+  active,
+  onChange,
+}: {
+  value: SortDir;
+  active: boolean;
+  onChange: (dir: SortDir) => void;
+}) {
+  const { t } = useTranslation();
+  const directions = [
+    { dir: "asc" as const, Icon: ArrowUp, label: t("servers.sortAscending") },
+    { dir: "desc" as const, Icon: ArrowDown, label: t("servers.sortDescending") },
+  ];
+  return (
+    <div className="glass-regular flex gap-0 rounded-lg p-1">
+      {directions.map(({ dir, Icon, label }) => (
+        <button
+          key={dir}
+          type="button"
+          onClick={() => onChange(dir)}
+          aria-label={label}
+          aria-pressed={active && value === dir}
+          title={label}
+          className={cn(
+            "flex h-6 w-7 items-center justify-center rounded-md transition-colors duration-instant ease-snap",
+            active && value === dir
+              ? "bg-white/[0.14] text-white"
+              : "text-white/40 hover:bg-white/[0.06] hover:text-white",
+          )}
+        >
+          <Icon className="h-3.5 w-3.5" />
+        </button>
+      ))}
+    </div>
+  );
+}
+
 function FavoritesToggle({
   value,
   onChange,
@@ -554,6 +706,8 @@ function ServerRow({
 
   return (
     <div
+      data-testid="server-row"
+      data-latency={ping}
       onClick={() => {
         if (!active || revertable) onSelectActive();
       }}
